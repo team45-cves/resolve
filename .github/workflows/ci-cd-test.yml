@@ -25,13 +25,16 @@ name: CI-CD test
 #   ollama  `resolve sbom -L ollama`; starts a local ollama server on the
 #           runner and pulls gemma3 (the model v0.1.0 hard-codes). No key,
 #           no outside AI service. Those steps only run when ollama is chosen.
+#   claude  `resolve sbom -L claude` (our fork's provider); builds the image
+#           with the Claude Code CLI and uses the CLAUDE_CODE_OAUTH_TOKEN repo
+#           secret (a `claude setup-token` subscription token).
 on:
   workflow_dispatch:
     inputs:
       llm-provider:
         description: "LLM that fills in affected file/function"
         type: choice
-        options: [none, gemini, ollama]
+        options: [none, gemini, ollama, claude]
         default: none
 
 permissions:
@@ -45,6 +48,8 @@ jobs:
       IMAGE: resolve-ci:dev
       OUTPUT_DIR: test-results/sbom-c-vuln
       LLM_PROVIDER: ${{ inputs.llm-provider }}
+      # Only the claude provider needs a CLI in the image.
+      AI_BACKEND: ${{ inputs.llm-provider == 'claude' && 'claude' || 'none' }}
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
@@ -53,7 +58,7 @@ jobs:
         run: >
           docker build
           -f CI-CD/docker/pipeline/Dockerfile
-          --build-arg AI_BACKEND=none
+          --build-arg AI_BACKEND="$AI_BACKEND"
           -t "$IMAGE"
           CI-CD
 
@@ -93,7 +98,7 @@ jobs:
           output-dir: ${{ env.OUTPUT_DIR }}
           llm-provider: ${{ env.LLM_PROVIDER }}
           # Only hand the key over when an LLM that needs it was chosen.
-          api-key: ${{ inputs.llm-provider == 'gemini' && secrets.GEMINI_API_KEY || '' }}
+          api-key: ${{ inputs.llm-provider == 'gemini' && secrets.GEMINI_API_KEY || inputs.llm-provider == 'claude' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           # Empty unless the ollama step ran.
           ollama-host: ${{ steps.ollama.outputs.host }}
 

@@ -31,7 +31,7 @@ inputs:
     description: "none | claude | gemini | ollama | opencode (fills in affected file/function)"
     default: "none"
   api-key:
-    description: "API key for llm-provider; required for claude and gemini, ignored otherwise"
+    description: "API key for llm-provider; required for claude and gemini, ignored otherwise. For claude, an Anthropic API key or a `claude setup-token` subscription token (sk-ant-oat...)"
     default: ""
   ollama-host:
     description: "ollama server URL for llm-provider ollama, reachable from inside the container (empty = localhost:11434)"
@@ -84,6 +84,7 @@ runs:
         INPUT_OLLAMA_HOST: ${{ inputs.ollama-host }}
       run: |
         set -euo pipefail
+        repo_root=$(realpath "$GITHUB_ACTION_PATH/../../..")
         # Created on the host so later steps can write next to the results.
         mkdir -p "$INPUT_OUTPUT_DIR"
 
@@ -93,9 +94,17 @@ runs:
         # GITHUB_OUTPUT / GITHUB_STEP_SUMMARY are mounted so the script can set
         # step outputs from inside the container; GITHUB_ACTIONS lets ci_env.py
         # detect the platform.
+        #
+        # PYTHONPATH runs resolve-cli from this repo instead of the release
+        # pinned in the image (v0.1.0 has no `-L claude`; our fork adds it).
+        # HOME=/tmp: --user gives a uid with no passwd entry, so HOME would be
+        # "/", and the claude CLI needs a writable HOME for its config.
         docker run --rm \
           --user "$(id -u):$(id -g)" \
           -v "$GITHUB_WORKSPACE:/work" -w /work \
+          -v "$repo_root:/resolve:ro" \
+          -e PYTHONPATH=/resolve/resolve-cli/src \
+          -e HOME=/tmp \
           -v "$GITHUB_OUTPUT:/gh/output" -e GITHUB_OUTPUT=/gh/output \
           -v "$GITHUB_STEP_SUMMARY:/gh/summary" -e GITHUB_STEP_SUMMARY=/gh/summary \
           -e GITHUB_ACTIONS \
