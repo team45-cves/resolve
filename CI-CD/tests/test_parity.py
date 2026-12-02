@@ -13,9 +13,10 @@ here instead of silently doing nothing in CI:
                               over as INPUT_<NAME>
     4. Outputs                every set_output("<name>", ...) in the script
                               is an output of the action, and vice versa
-    5. Dispatcher             scripts/start_action.sh has an entry for the
-                              script, and the action runs it through that
-                              entry ("$IMAGE" <action>), never the .py directly
+    5. Dispatcher             the folder name gives a valid action name for
+                              scripts/start_action.sh, and the action runs
+                              its script through it ("$IMAGE" <action>),
+                              never the .py directly
 
 Input names map to globals by upper-casing and swapping "-" for "_":
 the input sbom-path becomes the global SBOM_PATH.
@@ -90,10 +91,11 @@ STEP_OUTPUT_RE = re.compile(r"\$\{\{\s*steps\.([\w-]+)\.outputs\.([\w-]+)\s*\}\}
 # ${{ inputs.<name> }} in a step's env value. Grabs the input name.
 INPUT_REF_RE = re.compile(r"^\$\{\{\s*inputs\.([\w-]+)\s*\}\}$")
 
-# A case entry in start_action.sh, e.g. `sbom)  script="sbom.py"`, where the
-# script line may also be on the next line. Group 1 is the dispatcher's
-# action name, group 2 the script it runs.
-DISPATCH_ENTRY_RE = re.compile(r'^\s*([\w-]+)\)\s*script="([^"]+)"', re.MULTILINE)
+# start_action.sh finds a script by name: action input-synthesis-setup runs
+# scripts/input_synthesis_setup.py. These mirror its rules: the names it
+# accepts, and the helper modules it refuses to run (HELPER_MODULES there).
+DISPATCH_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+HELPER_MODULES = {"ci_env", "logger"}
 
 
 # ------------------------------------------------------------- helpers ---
@@ -112,15 +114,16 @@ def _find_actions():
 ACTIONS = _find_actions()
 
 
-def _read_dispatcher():
-    """start_action.sh's mapping as {script file: dispatcher action name}."""
-    if not DISPATCHER.is_file():
-        return {}
-    text = DISPATCHER.read_text(encoding="utf-8")
-    return {script: action for action, script in DISPATCH_ENTRY_RE.findall(text)}
+def _dispatch_name(script_stem):
+    """The action name start_action.sh runs scripts/<script_stem>.py for, or None.
 
-
-DISPATCH_NAMES = _read_dispatcher()
+    input_synthesis_setup -> input-synthesis-setup. None if the dispatcher
+    would refuse it (a helper module, or a name it doesn't accept).
+    """
+    if script_stem in HELPER_MODULES:
+        return None
+    name = script_stem.replace("_", "-")
+    return name if DISPATCH_NAME_RE.match(name) else None
 
 
 #the run text without its comment lines, so a comment never counts as a call
@@ -197,8 +200,8 @@ def action(request):
             if key is not None:
                 input_globals[target.id] = key
 
-    # The dispatcher's name for this script (None if start_action.sh has no entry).
-    dispatch_name = DISPATCH_NAMES.get(f"{name}.py")
+    # The action name start_action.sh runs this script for (None if it can't).
+    dispatch_name = _dispatch_name(name)
     steps = (spec.get("runs") or {}).get("steps") or []
 
     # The step that runs the script through the dispatcher: "$IMAGE" <dispatch_name>.
@@ -398,16 +401,27 @@ def test_outputs_match(action):
 # 5. Dispatcher -------------------------------------------------------------
 
 
-def test_dispatcher_has_an_entry(action):
-    """start_action.sh maps an action name to this script.
+def test_dispatcher_can_run_the_script(action):
+    """start_action.sh can reach this script by an action name.
 
-    Without an entry, the container rejects the action at run time with
-    "unknown action" (exit code 2).
+    The dispatcher turns the action name into the script name ("-" -> "_"),
+    so the script must be named in lowercase letters, digits and "_", and
+    must not be one of the helper modules. Otherwise the container rejects
+    the action at run time (exit code 2).
     """
     assert action["dispatch_name"], (
-        f"{DISPATCHER.relative_to(CI_CD_DIR)} has no entry for {action['script_file']}; "
-        f'add a line like  my-action)  script="{action["name"]}.py" ;;'
+        f"{DISPATCHER.relative_to(CI_CD_DIR)} can't run {action['script_file']}: "
+        "rename the action folder and script to lowercase letters, digits and '_' "
+        f"(and not {sorted(HELPER_MODULES)})"
     )
+
+
+def test_helper_modules_match_dispatcher():
+    """HELPER_MODULES here lists the same modules start_action.sh refuses to run."""
+    text = DISPATCHER.read_text(encoding="utf-8")
+    match = re.search(r"^HELPER_MODULES=\(([^)]*)\)", text, re.MULTILINE)
+    assert match, f"{DISPATCHER.relative_to(CI_CD_DIR)} has no HELPER_MODULES=(...) line"
+    assert set(match.group(1).split()) == HELPER_MODULES
 
 
 def test_action_uses_the_dispatcher(action):

@@ -81,9 +81,9 @@ The exit code is `0` on success. Other codes:
 | Code | Meaning |
 |---|---|
 | `1` | The action failed (the log says why). |
-| `2` | No action, or an unknown action, was given. |
+| `2` | No action was given, or the name isn't valid. |
 | `3` | The action isn't included in this image. |
-| `4` | An AI action couldn't switch to a non-root user. |
+| `4` | The action couldn't switch to a non-root user. |
 
 ## How it works
 
@@ -92,7 +92,7 @@ action.yml or CI job
     │  docker run <image> <action>        (workspace mounted at /work)
     ▼
 start_action.sh   (the image's entrypoint)
-    │  maps the action name to its script; AI actions switch to a non-root user
+    │  finds the script named after the action; switches to a non-root user
     ▼
 <action>.py
     │  reads inputs, runs RESOLVE, writes results to the workspace
@@ -100,7 +100,7 @@ start_action.sh   (the image's entrypoint)
 resolve <command>
 ```
 
-- `scripts/start_action.sh` chooses the script for the requested action. Only known action names can run.
+- `scripts/start_action.sh` runs the script named after the requested action (`input-synthesis-setup` runs `input_synthesis_setup.py`). Only plain names are accepted, so it can't be pointed at any other file.
 - `scripts/ci_env.py` detects the CI platform and reads inputs and writes outputs in that platform's format.
 - `scripts/logger.py` formats log messages for the platform.
 
@@ -120,11 +120,12 @@ CI-CD/
 
 To add an action for another RESOLVE command:
 
-1. `actions/<name>/action.yml`: the inputs the command needs; run the image with `"$IMAGE" <name>`.
-2. `scripts/<name>.py`: read each input with `ci_env.get_input()`, check required inputs, log through `logger.py`, and write results to the workspace.
-3. Add the name to the table in `scripts/start_action.sh` (with `needs_non_root=true` if it runs a coding agent).
-4. Add tests under `tests/`. `tests/test_parity.py` checks that every `action.yml` matches its script.
-5. Add `actions/<name>/README.md`, following [`actions/sbom/README.md`](actions/sbom/README.md).
+1. `scripts/<name>.py`, named after the action with `-` replaced by `_` (action `get-facts` → `scripts/get_facts.py`): read each input with `ci_env.get_input()`, check required inputs, log through `logger.py`, and write results to the workspace. The entrypoint finds it by name, so nothing else needs registering.
+2. `actions/<name>/action.yml`: the inputs the command needs; run the image with `"$IMAGE" <action-name>`.
+3. Add tests under `tests/`. `tests/test_parity.py` checks that every `action.yml` matches its script and runs it through the entrypoint.
+4. Add `actions/<name>/README.md`, following [`actions/sbom/README.md`](actions/sbom/README.md).
+
+Only action scripts belong in `scripts/`: any other `.py` file there (apart from the shared helpers `ci_env.py` and `logger.py`) can be run as an action.
 
 See [`tests/README.md`](tests/README.md) for running the tests.
 

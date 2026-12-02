@@ -63,9 +63,9 @@ Each action's README (under `CI-CD/actions/`) lists its inputs. Running the imag
 |---|---|
 | `0` | Success. |
 | `1` | The action failed; the log says why. |
-| `2` | No action, or an unknown action, was given. |
+| `2` | No action was given, or the name isn't valid. |
 | `3` | The action isn't included in this image. |
-| `4` | An AI action couldn't switch to a non-root user. |
+| `4` | The action couldn't switch to a non-root user. |
 
 ## API keys
 
@@ -85,9 +85,9 @@ In CI, take keys from the platform's encrypted secrets, never from files in the 
 
 ## Users and file ownership
 
-The container starts as root, which GitHub Actions requires. Actions that run a coding agent then switch to a non-root user, because Claude Code refuses to run as root in the unattended mode RESOLVE uses:
+The container starts as root, which GitHub Actions requires. Before running any action it switches to a non-root user (no action needs root, and Claude Code refuses to run as root in the unattended mode RESOLVE uses):
 
-- by default, the owner of the mounted `/work` folder, so files the agent writes belong to you;
+- by default, the owner of the mounted `/work` folder, so files the action writes belong to you;
 - if `/work` is owned by root, the image's built-in `resolve` user.
 
 To run every action as your own user from the start, pass `--user "$(id -u):$(id -g)"`.
@@ -116,9 +116,9 @@ These environment variables change how the entrypoint behaves. The defaults suit
 | Variable | Default | Description |
 |---|---|---|
 | `RESOLVE_ACTION` | | Action to run when none is given as an argument. |
-| `RESOLVE_WORKDIR` | current directory (`/work`) | Folder whose owner AI actions run as. |
-| `RESOLVE_USER` | `resolve` | Fallback non-root user for AI actions. |
-| `RESOLVE_HOME` | `/home/resolve` | Home folder for AI actions; agent CLIs keep their settings here. |
+| `RESOLVE_WORKDIR` | current directory (`/work`) | Folder whose owner actions run as. |
+| `RESOLVE_USER` | `resolve` | Fallback non-root user, used when `/work` is owned by root. |
+| `RESOLVE_HOME` | `/home/resolve` | Home folder actions run with; agent CLIs keep their settings here. |
 
 ## Learn more
 
