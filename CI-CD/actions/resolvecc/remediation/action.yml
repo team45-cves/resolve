@@ -1,0 +1,101 @@
+name: RESOLVE Remediation (resolvecc -fcve-assert)
+description: >
+  Compile a C/C++ project with resolvecc inside the RESOLVE runtime image
+  (CI-CD/docker/pipeline/Dockerfile), applying CVEAssert: runtime checks are
+  inserted into each affected function in a vulnerabilities.json. Typically
+  run after reachability analysis, on the findings chosen for remediation.
+  Optionally builds without program facts (-fno-resolve).
+
+# This is a composite action so the image can be passed in as an input: the
+# pipeline builds the image earlier in the same run, so its name isn't fixed.
+# (A `using: docker` action must name its image in this file.) See ART-001.
+#
+# Shares CI-CD/scripts/resolvecc.py with resolvecc-facts. The run step names
+# the script and its mode: "$IMAGE" resolvecc cve-assert. start_action.sh
+# runs scripts/resolvecc.py and passes "cve-assert" on as its argument,
+# which is how the script knows it is running resolvecc-cve-assert.
+#
+# Usage (from another repository; use ./CI-CD/actions/resolvecc-cve-assert inside this one):
+#   - run: docker build -f CI-CD/docker/pipeline/Dockerfile --build-arg AI_BACKEND=none -t resolve-ci:dev CI-CD
+#   - uses: Team45-CVEs/resolve/CI-CD/actions/resolvecc-cve-assert@main
+#     id: remediate
+#     with:
+#       image: resolve-ci:dev
+#       sources: main.c
+#       binary: build/main-remediated
+#       cve-assert: vulnerabilities.json
+#   - run: echo "${{ steps.remediate.outputs.instrumented-functions }}"
+
+inputs:
+  image:
+    description: "RESOLVE runtime image to run (built or pulled by an earlier step)"
+    required: true
+  binary:
+    description: "Binary to produce (with sources) or that build-command produces, relative to the workspace"
+    required: true
+  cve-assert:
+    description: "vulnerabilities.json listing the findings to remediate, relative to the workspace"
+    required: true
+  embed-facts:
+    description: "Embed program facts. \"false\" passes resolvecc's -fno-resolve flag; the binary then can't be used by get-facts or reach"
+    default: "true"
+  sources:
+    description: "Source files to compile, space-separated, relative to the workspace. Set this or build-command."
+    default: ""
+  compile-flags:
+    description: "Extra clang flags for sources, e.g. \"-O2 -Iinclude\" (not -o, -fcve-assert or -fno-resolve)"
+    default: ""
+  compiler:
+    description: "Compiler for sources: resolvecc (C) or resolvecxx (C++)"
+    default: "resolvecc"
+  build-command:
+    description: "Build commands, one per line, run from the workspace with CC=resolvecc and CXX=resolvecxx. No shell. Set this or sources."
+    default: ""
+
+outputs:
+  binary-path:
+    description: "Path to the compiled binary, relative to the workspace"
+    value: ${{ steps.compile.outputs.binary-path }}
+  instrumented-functions:
+    description: "JSON array of \"<affected-file>:<affected-function>\" CVEAssert instrumented, e.g. [\"main.c:do_npd\"]"
+    value: ${{ steps.compile.outputs.instrumented-functions }}
+
+runs:
+  using: composite
+  steps:
+    - name: Compile with resolvecc (CVEAssert)
+      id: compile
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        # INPUT_<NAME> is the convention ci_env.get_input reads on GitHub.
+        INPUT_BINARY: ${{ inputs.binary }}
+        INPUT_CVE_ASSERT: ${{ inputs.cve-assert }}
+        INPUT_EMBED_FACTS: ${{ inputs.embed-facts }}
+        INPUT_SOURCES: ${{ inputs.sources }}
+        INPUT_COMPILE_FLAGS: ${{ inputs.compile-flags }}
+        INPUT_COMPILER: ${{ inputs.compiler }}
+        INPUT_BUILD_COMMAND: ${{ inputs.build-command }}
+      run: |
+        set -euo pipefail
+        # Created on the host so later steps can write next to the binary.
+        mkdir -p "$(dirname -- "$INPUT_BINARY")"
+
+        # The image's ENTRYPOINT (start_action.sh) runs
+        # /app/actions/resolvecc.py, named by "resolvecc" below, and passes
+        # "cve-assert" on as its argument to select resolvecc-cve-assert.
+        # --user runs it as the runner's user, so the build outputs aren't
+        # root-owned (resolvecc doesn't need root). GITHUB_OUTPUT and
+        # GITHUB_STEP_SUMMARY are mounted so the script can set step outputs
+        # from inside the container; GITHUB_ACTIONS lets ci_env.py detect
+        # the platform.
+        docker run --rm \
+          --user "$(id -u):$(id -g)" \
+          -v "$GITHUB_WORKSPACE:/work" -w /work \
+          -v "$GITHUB_OUTPUT:/gh/output" -e GITHUB_OUTPUT=/gh/output \
+          -v "$GITHUB_STEP_SUMMARY:/gh/summary" -e GITHUB_STEP_SUMMARY=/gh/summary \
+          -e GITHUB_ACTIONS \
+          -e INPUT_BINARY -e INPUT_CVE_ASSERT -e INPUT_EMBED_FACTS \
+          -e INPUT_SOURCES -e INPUT_COMPILE_FLAGS -e INPUT_COMPILER \
+          -e INPUT_BUILD_COMMAND \
+          "$IMAGE" resolvecc cve-assert
