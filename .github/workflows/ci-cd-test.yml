@@ -241,12 +241,14 @@ jobs:
           [ ! -e "$OUTPUT_DIR/app-unknown" ] || fail "unknown CVE ID: the action still wrote a binary"
 
           # Run a binary inside the image; prints its output and sets $code.
+          # GitHub runs this step with `bash -e`, so the exit code has to be
+          # caught with || or a crash would end the step right here.
           run_app() {
             echo "--- $1"
+            code=0
             docker run --rm --user "$(id -u):$(id -g)" \
               -v "$GITHUB_WORKSPACE:/work" -w /work \
-              "$IMAGE" bash -c "./$OUTPUT_DIR/$1"
-            code=$?
+              "$IMAGE" bash -c "./$OUTPUT_DIR/$1" || code=$?
             echo "exit code: $code"
           }
 
