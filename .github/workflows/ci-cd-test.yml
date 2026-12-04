@@ -1,12 +1,15 @@
 # Team 45 CI-CD test pipeline.
 #
-# Builds the RESOLVE runtime image (CI-CD/docker/pipeline/Dockerfile), runs the sbom
-# action on a known sample SBOM, checks the results, and uploads them.
-# This tests the plumbing (action.yml -> start_action.sh -> sbom.py ->
-# outputs), not the accuracy of `resolve sbom`.
-#
-# Note: `resolve sbom` queries NVD live, so a failure here can be caused by
-# NVD being slow or rate-limiting, not by our code.
+# Builds the RESOLVE runtime image (CI-CD/docker/pipeline/Dockerfile) and runs
+# each finished action on a known sample, checks the results, and uploads them.
+# The jobs run side by side:
+#   sbom       runs the sbom action on a sample SBOM. Tests the plumbing
+#              (action.yml -> start_action.sh -> sbom.py -> outputs), not the
+#              accuracy of `resolve sbom`. It queries NVD live, so a failure
+#              can be caused by NVD being slow or rate-limiting.
+#   remediate  builds a sample with CVEAssert, turns its protection off and
+#              back on with the remediate action, and checks the program
+#              crashes only while it's off. Offline; no LLM.
 
 name: CI-CD test
 
@@ -148,5 +151,123 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sbom-c-vuln-results-${{ inputs.llm-provider }}
+          path: ${{ env.OUTPUT_DIR }}
+          if-no-files-found: warn
+
+  remediate:
+    name: remediate action (sample NULL dereference)
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: resolve-ci:dev
+      SAMPLE_DIR: CI-CD/tests/sample-projects/remediate-null-deref
+      OUTPUT_DIR: test-results/remediate-null-deref
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Build RESOLVE runtime image
+        run: >
+          docker build
+          -f CI-CD/docker/pipeline/Dockerfile
+          --build-arg AI_BACKEND=none
+          -t "$IMAGE"
+          CI-CD
+
+      # The image's entrypoint passes `bash ...` straight through, so this runs
+      # resolvecc inside the image as the runner's user.
+      - name: Build sample with CVEAssert
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUTPUT_DIR"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            -e SAMPLE_DIR -e OUTPUT_DIR \
+            "$IMAGE" bash -c \
+            'resolvecc "$SAMPLE_DIR/main.c" -o "$OUTPUT_DIR/app" -fcve-assert "$SAMPLE_DIR/vulnerabilities.json" > "$OUTPUT_DIR/resolvecc.log" 2>&1' \
+            || { echo "::error::resolvecc failed"; cat "$OUTPUT_DIR/resolvecc.log"; exit 1; }
+          echo "Built $OUTPUT_DIR/app"
+
+      # Copy app -> app-off with the protection off (app itself is left alone).
+      - name: Run remediate action (protection off)
+        id: off
+        uses: ./CI-CD/actions/remediate
+        with:
+          image: ${{ env.IMAGE }}
+          binary-path: ${{ env.OUTPUT_DIR }}/app
+          vulnerabilities-path: ${{ env.SAMPLE_DIR }}/vulnerabilities.json
+          enable: "false"
+          output-path: ${{ env.OUTPUT_DIR }}/app-off
+
+      # Copy app-off -> app-on with the protection turned back on.
+      - name: Run remediate action (protection back on)
+        id: on
+        uses: ./CI-CD/actions/remediate
+        with:
+          image: ${{ env.IMAGE }}
+          binary-path: ${{ env.OUTPUT_DIR }}/app-off
+          vulnerabilities-path: ${{ env.SAMPLE_DIR }}/vulnerabilities.json
+          enable: "true"
+          cve-ids: CVE-TEST-0001
+          output-path: ${{ env.OUTPUT_DIR }}/app-on
+
+      # A CVE ID that isn't in the file must fail the action, not pass silently
+      # (resolve remediate on its own patches nothing and exits 0).
+      - name: Run remediate action (unknown CVE, should fail)
+        id: unknown
+        continue-on-error: true
+        uses: ./CI-CD/actions/remediate
+        with:
+          image: ${{ env.IMAGE }}
+          binary-path: ${{ env.OUTPUT_DIR }}/app
+          vulnerabilities-path: ${{ env.SAMPLE_DIR }}/vulnerabilities.json
+          cve-ids: CVE-0000-0000
+          output-path: ${{ env.OUTPUT_DIR }}/app-unknown
+
+      - name: Check results
+        env:
+          OFF_COUNT: ${{ steps.off.outputs.patched-count }}
+          OFF_CVES: ${{ steps.off.outputs.cve-ids }}
+          ON_COUNT: ${{ steps.on.outputs.patched-count }}
+          UNKNOWN_OUTCOME: ${{ steps.unknown.outcome }}
+        run: |
+          set -uo pipefail
+          failed=0
+          fail() { echo "::error::$*"; failed=1; }
+
+          [ "$OFF_COUNT" = "1" ] || fail "protection off: expected patched-count 1, got '$OFF_COUNT'"
+          [ "$OFF_CVES" = "CVE-TEST-0001" ] || fail "protection off: expected cve-ids CVE-TEST-0001, got '$OFF_CVES'"
+          [ "$ON_COUNT" = "1" ] || fail "protection on: expected patched-count 1, got '$ON_COUNT'"
+          [ "$UNKNOWN_OUTCOME" = "failure" ] || fail "unknown CVE ID: expected the action to fail, but it was '$UNKNOWN_OUTCOME'"
+          [ ! -e "$OUTPUT_DIR/app-unknown" ] || fail "unknown CVE ID: the action still wrote a binary"
+
+          # Run a binary inside the image; prints its output and sets $code.
+          run_app() {
+            echo "--- $1"
+            docker run --rm --user "$(id -u):$(id -g)" \
+              -v "$GITHUB_WORKSPACE:/work" -w /work \
+              "$IMAGE" bash -c "./$OUTPUT_DIR/$1"
+            code=$?
+            echo "exit code: $code"
+          }
+
+          # Built with CVEAssert, the protection is on by default.
+          run_app app
+          [ "$code" -eq 0 ] || fail "app (as built) should not crash, exit code $code"
+
+          # Protection off: the NULL read segfaults (128 + SIGSEGV 11 = 139).
+          run_app app-off
+          [ "$code" -eq 139 ] || fail "app-off should segfault (exit 139), exit code $code"
+
+          # Protection back on.
+          run_app app-on
+          [ "$code" -eq 0 ] || fail "app-on should not crash, exit code $code"
+
+          exit "$failed"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: remediate-null-deref-results
           path: ${{ env.OUTPUT_DIR }}
           if-no-files-found: warn

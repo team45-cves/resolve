@@ -1,0 +1,84 @@
+name: Remediate
+description: >
+  Run `resolve remediate` inside the RESOLVE runtime image
+  (CI-CD/docker/pipeline/Dockerfile) to turn the CVEAssert protection for one or
+  more CVEs on or off in a binary built with `resolvecc -fcve-assert`.
+
+# This is a composite action so the image can be passed in as an input: the
+# test pipeline builds the image earlier in the same run, so its name isn't
+# fixed. (A `using: docker` action must name its image in this file.)
+#
+# Usage (from another repository; use ./CI-CD/actions/remediate inside this one):
+#   - run: docker build -f CI-CD/docker/pipeline/Dockerfile --build-arg AI_BACKEND=none -t resolve-ci:dev CI-CD
+#   - uses: Team45-CVEs/resolve/CI-CD/actions/remediate@main
+#     id: remediate
+#     with:
+#       image: resolve-ci:dev
+#       binary-path: build/app
+#       vulnerabilities-path: vulnerabilities.json
+#       enable: "true"
+#   - run: echo "${{ steps.remediate.outputs.patched-count }} flags set"
+
+inputs:
+  image:
+    description: "RESOLVE runtime image to run (built or pulled by an earlier step)"
+    required: true
+  binary-path:
+    description: "Binary built with `resolvecc -fcve-assert`, relative to the workspace"
+    required: true
+  vulnerabilities-path:
+    description: "The vulnerabilities.json the binary was built with, relative to the workspace"
+    required: true
+  enable:
+    description: "true turns the protection on, false turns it off"
+    default: "true"
+  cve-ids:
+    description: "Only change these CVE IDs, space-separated (empty = every CVE in the file)"
+    default: ""
+  output-path:
+    description: "Write the changed binary here instead of changing binary-path in place (empty = in place)"
+    default: ""
+
+outputs:
+  binary-path:
+    description: "Path to the changed binary, relative to the workspace"
+    value: ${{ steps.remediate.outputs.binary-path }}
+  patched-count:
+    description: "Number of protection flags set"
+    value: ${{ steps.remediate.outputs.patched-count }}
+  cve-ids:
+    description: "Space-separated CVE IDs whose protection was set"
+    value: ${{ steps.remediate.outputs.cve-ids }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run remediate
+      id: remediate
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        # INPUT_<NAME> is the convention ci_env.get_input reads on GitHub.
+        INPUT_BINARY_PATH: ${{ inputs.binary-path }}
+        INPUT_VULNERABILITIES_PATH: ${{ inputs.vulnerabilities-path }}
+        INPUT_ENABLE: ${{ inputs.enable }}
+        INPUT_CVE_IDS: ${{ inputs.cve-ids }}
+        INPUT_OUTPUT_PATH: ${{ inputs.output-path }}
+      run: |
+        set -euo pipefail
+
+        # The image's ENTRYPOINT (start_action.sh) runs /app/actions/remediate.py
+        # for "remediate". --user runs it as the runner's user, so the binary
+        # stays owned by the runner (remediate doesn't need root).
+        # GITHUB_OUTPUT / GITHUB_STEP_SUMMARY are mounted so the script can set
+        # step outputs from inside the container; GITHUB_ACTIONS lets ci_env.py
+        # detect the platform.
+        docker run --rm \
+          --user "$(id -u):$(id -g)" \
+          -v "$GITHUB_WORKSPACE:/work" -w /work \
+          -v "$GITHUB_OUTPUT:/gh/output" -e GITHUB_OUTPUT=/gh/output \
+          -v "$GITHUB_STEP_SUMMARY:/gh/summary" -e GITHUB_STEP_SUMMARY=/gh/summary \
+          -e GITHUB_ACTIONS \
+          -e INPUT_BINARY_PATH -e INPUT_VULNERABILITIES_PATH -e INPUT_ENABLE \
+          -e INPUT_CVE_IDS -e INPUT_OUTPUT_PATH \
+          "$IMAGE" remediate

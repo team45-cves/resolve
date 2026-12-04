@@ -1,0 +1,11 @@
+{
+  "vulnerabilities": [
+    {
+      "cve-id": "CVE-TEST-0001",
+      "cve-description": "NULL pointer dereference in main (test fixture, not a real CVE)",
+      "cwe-id": "476",
+      "affected-function": "main",
+      "affected-file": "main.c"
+    }
+  ]
+}
